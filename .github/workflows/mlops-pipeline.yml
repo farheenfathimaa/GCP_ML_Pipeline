@@ -1,0 +1,81 @@
+name: GCP MLOps Pipeline CI/CD
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'src/**'
+      - 'Dockerfile'
+      - 'requirements.txt'
+
+env:
+  PROJECT_ID: ${{ secrets.GCP_PROJECT_ID }}
+  REGION: us-central1
+  GAR_LOCATION: us-central1-docker.pkg.dev
+  REPOSITORY: mlops-docker-repo
+  IMAGE_NAME: rf-classifier
+  BUCKET_NAME: ${{ secrets.GCS_BUCKET_NAME }}
+  SERVICE_ACCOUNT: ${{ secrets.GCP_SA_EMAIL }}
+  WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.WIF_PROVIDER }}
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: 'read'
+      id-token: 'write'
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v3
+
+    - name: Authenticate to Google Cloud
+      id: auth
+      uses: google-github-actions/auth@v1
+      with:
+        workload_identity_provider: ${{ env.WORKLOAD_IDENTITY_PROVIDER }}
+        service_account: ${{ env.SERVICE_ACCOUNT }}
+
+    - name: Set up Cloud SDK
+      uses: google-github-actions/setup-gcloud@v1
+
+    - name: Configure Docker for GCP
+      run: gcloud auth configure-docker ${{ env.GAR_LOCATION }} --quiet
+
+    - name: Build and Push Docker Image
+      run: |
+        IMAGE_URI="${{ env.GAR_LOCATION }}/${{ env.PROJECT_ID }}/${{ env.REPOSITORY }}/${{ env.IMAGE_NAME }}:latest"
+        docker build -t $IMAGE_URI .
+        docker push $IMAGE_URI
+
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.10'
+
+    - name: Install dependencies
+      run: |
+        pip install kfp==2.3.0 google-cloud-aiplatform google-cloud-pipeline-components
+
+    - name: Compile Kubeflow Pipeline
+      run: |
+        python src/pipeline/pipeline.py \
+          --project_id ${{ env.PROJECT_ID }} \
+          --region ${{ env.REGION }} \
+          --bucket_name ${{ env.BUCKET_NAME }} \
+          --output pipeline.json
+
+    - name: Submit Pipeline to Vertex AI
+      run: |
+        python -c "
+        from google.cloud import aiplatform
+        aiplatform.init(project='${{ env.PROJECT_ID }}', location='${{ env.REGION }}')
+        job = aiplatform.PipelineJob(
+            display_name='breast-cancer-rf-pipeline-run',
+            template_path='pipeline.json',
+            pipeline_root='gs://${{ env.BUCKET_NAME }}/pipeline_root',
+            enable_caching=True
+        )
+        job.submit()
+        "
