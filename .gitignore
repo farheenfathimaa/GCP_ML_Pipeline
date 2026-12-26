@@ -1,0 +1,10 @@
+pipeline.json
+__pycache__/
+.venv/
+.env
+model.joblib
+*.pyc
+client_secret*.json
+service-account*.json
+.pytest_cache/
+.ruff_cache/
